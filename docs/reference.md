@@ -4624,6 +4624,8 @@ application:
     - /v1beta
     - /models
     - /chat/completions
+    - /completions
+    - /fim/completions
     - /responses
     - /messages
     - /images

@@ -517,6 +517,7 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"auth":               "认证",
 		"applies to":         "适用范围",
 		"advisor review":     "顾问审查",
+		"edit predictions":   "行内预测",
 		"advisor model":      "顾问模型",
 		"account":            "账号",
 		"auto mode":          "自动模式",

@@ -18,6 +18,10 @@ import (
 
 const zedProvider = "language_models.openai_compatible.magpie"
 const zedModel = "agent.default_model"
+const zedPredProvider = "edit_predictions.provider"
+const zedPredCodestral = "edit_predictions.codestral"
+
+var zedBarePredProviders = []string{"zed", "copilot", "mercury", "sweep", "codestral", "none"}
 
 // Zed stores API keys in the OS credential store, keyed by the API URL:
 // none is written while MAGPIE_NO_KEYCHAIN is set (settings.KeychainOff).
@@ -58,6 +62,7 @@ func zedAt(dir string) *Agent {
 func zedAtWith(dir, bin string, processes []string) *Agent {
 	path := filepath.Join(dir, "settings.json")
 	get := func(k string) string { v, _ := edit.GetJSON(path, k); return v }
+	getRaw := func(k string) string { v, _ := edit.GetJSONRaw(path, k); return v }
 	model := pairGet(func(k string) (string, bool) { return edit.GetJSON(path, k) }, zedModel+".provider", zedModel+".model")
 	key := "zed:" + path + ":"
 	// at is where Zed's magpie provider reaches the gateway: its own
@@ -65,11 +70,35 @@ func zedAtWith(dir, bin string, processes []string) *Agent {
 	// billion-context's /bili/ prefix, which a sync and a pick keep
 	at := func() string { return zedReach(path) }
 	routed := func() bool { return zedRouted(path) }
+	predAt := func() string { return zedPredReach(path) }
+	predRouted := func() bool { return zedPredRouted(path) }
+	predictions := func() string {
+		prov := get(zedPredProvider)
+		if prov == "" {
+			return ""
+		}
+		if prov == "codestral" {
+			m := get(zedPredCodestral + ".model")
+			if m != "" && (predRouted() || appliedOf("zed").Fields["predictions"] == magpieID+"/"+m || get(zedPredCodestral+".api_url") != "" && isMagpie(m)) {
+				return magpieID + "/" + m
+			}
+			if m != "" {
+				return "codestral/" + m
+			}
+			return "codestral"
+		}
+		if prov == "ollama" || prov == "open_ai_compatible_api" {
+			if m := get("edit_predictions." + prov + ".model"); m != "" {
+				return prov + "/" + m
+			}
+		}
+		return prov
+	}
 	return atomic(&Agent{
 		ID: "zed", Name: "Zed", Icon: "zed", Bin: bin, Dir: dir, Path: path, Spelled: prefixed,
 		UA: []string{"zed"},
 		Notice: func() string {
-			if usesMagpie(model()) && Running(processes...) {
+			if (usesMagpie(model()) || usesMagpie(predictions())) && Running(processes...) {
 				return noticeZed.String()
 			}
 			return ""
@@ -83,10 +112,15 @@ func zedAtWith(dir, bin string, processes []string) *Agent {
 			})
 		},
 		Check: func() string {
-			if !usesMagpie(model()) {
-				return ""
+			if usesMagpie(model()) {
+				if d := wiringOff("Zed", path, func(k string) (string, bool) { return edit.GetJSON(path, zedProvider+"."+k) }, "api_url", gatewayV1()); d != "" {
+					return d
+				}
 			}
-			return wiringOff("Zed", path, func(k string) (string, bool) { return edit.GetJSON(path, zedProvider+"."+k) }, "api_url", gatewayV1())
+			if usesMagpie(predictions()) {
+				return wiringOff("Zed", path, func(k string) (string, bool) { return edit.GetJSON(path, zedPredCodestral+"."+k) }, "api_url", zedGatewayOrigin())
+			}
+			return ""
 		},
 		Fields: []Field{{
 			Key: "model", Label: "model", Get: model,
@@ -139,6 +173,88 @@ func zedAtWith(dir, bin string, processes []string) *Agent {
 			Options: func(cur map[string]string) []Option {
 				var own []Option
 				if v := cur["model"]; v != "" && !usesMagpie(v) {
+					own = append(own, Option{Value: v, Icon: modelIcon("", v)})
+				}
+				return withVia(group("Zed", own), "zed", magpieID+"/")
+			},
+		}, {
+			Key: "predictions", Label: "edit predictions", Quiet: true, Get: predictions,
+			OwnValue: func(v string) bool { return v != "" && !usesMagpie(v) },
+			Set: func(v string) error {
+				if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok && isMagpie(ref) {
+					origin := predAt()
+					if err := zedCredential(origin); err != nil {
+						return fmt.Errorf("configure Zed gateway credential: %w", err)
+					}
+					if !usesMagpie(predictions()) {
+						_, had := edit.GetJSONRaw(path, "edit_predictions")
+						previous := map[string]string{key + "pred_provider": getRaw(zedPredProvider)}
+						if !predRouted() {
+							previous[key+"pred_codestral"] = getRaw(zedPredCodestral)
+						}
+						if !had {
+							previous[key+"pred_made"] = "1"
+						}
+						stash(previous)
+					}
+					return edit.SetJSON(path,
+						edit.KV{Path: zedPredProvider, Value: "codestral"},
+						edit.KV{Path: zedPredCodestral, Value: map[string]any{"api_url": origin, "model": ref}})
+				}
+				p, m, hasSlash := strings.Cut(v, "/")
+				if v != "" {
+					validBare := !hasSlash && slices.Contains(zedBarePredProviders, v)
+					validPair := hasSlash && m != "" && (p == "codestral" || p == "ollama" || p == "open_ai_compatible_api")
+					if !validBare && !validPair {
+						return fmt.Errorf("expected edit predictions provider (zed, copilot, none, mercury, sweep, codestral/<model>, ollama/<model>), got %q", v)
+					}
+				}
+				onMagpie := usesMagpie(predictions())
+				if predRouted() || onMagpie {
+					if was := unstash(key + "pred_codestral"); was != "" {
+						if err := edit.SetJSON(path, edit.KV{Path: zedPredCodestral, Value: json.RawMessage(was)}); err != nil {
+							return err
+						}
+					} else if err := edit.DelJSON(path, zedPredCodestral); err != nil {
+						return err
+					}
+					if !onMagpie {
+						forget(key + "pred_provider")
+					} else if was := unstash(key + "pred_provider"); was != "" {
+						if err := edit.SetJSON(path, edit.KV{Path: zedPredProvider, Value: json.RawMessage(was)}); err != nil {
+							return err
+						}
+					} else if err := edit.DelJSON(path, zedPredProvider); err != nil {
+						return err
+					}
+				} else if v == "" {
+					if err := edit.DelJSON(path, zedPredProvider); err != nil {
+						return err
+					}
+				}
+				if v == "" {
+					if unstashPeek(key+"pred_made") == "1" {
+						raw, ok := edit.GetJSONRaw(path, "edit_predictions")
+						if !ok || strings.TrimSpace(raw) == "{}" {
+							forget(key + "pred_made")
+							if ok {
+								return edit.DelJSON(path, "edit_predictions")
+							}
+						}
+					}
+					return nil
+				}
+				forget(key + "pred_made")
+				if hasSlash {
+					return edit.SetJSON(path,
+						edit.KV{Path: zedPredProvider, Value: p},
+						edit.KV{Path: "edit_predictions." + p + ".model", Value: m})
+				}
+				return edit.SetJSON(path, edit.KV{Path: zedPredProvider, Value: v})
+			},
+			Options: func(cur map[string]string) []Option {
+				var own []Option
+				if v := cur["predictions"]; v != "" && !usesMagpie(v) {
 					own = append(own, Option{Value: v, Icon: modelIcon("", v)})
 				}
 				return withVia(group("Zed", own), "zed", magpieID+"/")
@@ -282,6 +398,36 @@ func zedReach(path string) string {
 func zedRouted(path string) bool {
 	u, _ := edit.GetJSON(path, zedProvider+".api_url")
 	return u != "" && u == zedReach(path)
+}
+
+func zedGatewayOrigin() string {
+	return strings.TrimSuffix(gatewayV1(), "/v1")
+}
+
+// zedPredReach is the origin Zed's codestral edit-predictions client
+// reaches magpie at (Zed appends /v1/fim/completions itself and looks up
+// its credential in the OS store under this exact api_url).
+func zedPredReach(path string) string {
+	u, _ := edit.GetJSON(path, zedPredCodestral+".api_url")
+	gw := zedGatewayOrigin()
+	if u == gw {
+		return u
+	}
+	if base, ok := proxyBase(u, gw); ok {
+		magpieAsked(base)
+		if surelyMagpie(u, gw) {
+			return u
+		}
+	}
+	if p := biliToMagpie(u); p != "" {
+		return p + gw
+	}
+	return gw
+}
+
+func zedPredRouted(path string) bool {
+	u, _ := edit.GetJSON(path, zedPredCodestral+".api_url")
+	return u != "" && u == zedPredReach(path)
 }
 
 // ZedThrough points Zed's magpie provider (a, Zed) at the gateway through

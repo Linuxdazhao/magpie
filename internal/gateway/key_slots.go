@@ -49,6 +49,10 @@ const (
 var keySlotRoutes = map[string]keySlotKind{
 	"POST /v1/chat/completions":     keySlotLazy,
 	"POST /chat/completions":        keySlotLazy,
+	"POST /v1/completions":          keySlotEager,
+	"POST /completions":             keySlotEager,
+	"POST /v1/fim/completions":      keySlotEager,
+	"POST /fim/completions":         keySlotEager,
 	"POST /v1/responses":            keySlotLazy,
 	"POST /responses":               keySlotLazy,
 	"POST /v1/responses/compact":    keySlotLazy,
