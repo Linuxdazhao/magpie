@@ -506,6 +506,7 @@ var zh = map[string]string{
 	"applies to":         "适用范围",
 	"advisor review":     "顾问审查",
 	"advisor model":      "顾问模型",
+	"edit predictions":   "行内预测",
 	"account":            "账号",
 	"auto mode":          "自动模式",
 	"permission mode":    "权限模式",

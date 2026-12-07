@@ -476,3 +476,137 @@ func TestZedThroughBili(t *testing.T) {
 		t.Fatalf("theme: %q", th)
 	}
 }
+
+func TestZedEditPredictions(t *testing.T) {
+	home := syncHome(t)
+	credential := zedCredential
+	t.Cleanup(func() { zedCredential = credential })
+
+	var credURLs []string
+	zedCredential = func(url string) error {
+		credURLs = append(credURLs, url)
+		return nil
+	}
+
+	a := zedAt(filepath.Join(home, ".config", "zed"))
+	original := `{
+  // Keep my prediction preferences.
+  "agent": {"default_model": {"provider": "zed.dev", "model": "claude-sonnet"}},
+  "edit_predictions": {
+    "provider": "copilot",
+    "mode": "eager",
+    "copilot": {"enable_next_edit_suggestions": true}
+  }
+}`
+	writeFile(t, a.Path, original)
+
+	pField := a.Field("predictions")
+	if pField == nil {
+		t.Fatal("missing predictions field on Zed agent")
+	}
+	if got := pField.Get(); got != "copilot" {
+		t.Fatalf("initial predictions = %q, want copilot", got)
+	}
+	if a.Wired() {
+		t.Fatal("Zed unexpectedly reported Wired on native copilot")
+	}
+
+	v, err := a.Spell("predictions", "relay/glm-4.6")
+	if err != nil || v != "magpie/relay/glm-4.6" {
+		t.Fatalf("Spell(predictions) = %q, %v", v, err)
+	}
+
+	// Credential failure leaves settings untouched.
+	zedCredential = func(string) error { return errors.New("keychain locked") }
+	before := readFile(a.Path)
+	if err := a.Apply("predictions", v); err == nil || !strings.Contains(err.Error(), "keychain locked") {
+		t.Fatalf("expected credential error, got %v", err)
+	}
+	if readFile(a.Path) != before {
+		t.Fatal("settings changed despite credential failure")
+	}
+
+	// Apply magpie model for edit predictions.
+	credURLs = nil
+	zedCredential = func(url string) error {
+		credURLs = append(credURLs, url)
+		return nil
+	}
+	if err := a.Apply("predictions", v); err != nil {
+		t.Fatal(err)
+	}
+	wantOrigin := zedGatewayOrigin()
+	if !slices.Equal(credURLs, []string{wantOrigin}) {
+		t.Fatalf("credential URLs = %v, want [%s]", credURLs, wantOrigin)
+	}
+	if got := pField.Get(); got != v {
+		t.Fatalf("predictions after Apply = %q, want %q", got, v)
+	}
+	if !a.Wired() || a.Check() != "" {
+		t.Fatalf("after Apply: Wired=%v Check=%q", a.Wired(), a.Check())
+	}
+	for k, want := range map[string]string{
+		zedPredProvider:                                         "codestral",
+		zedPredCodestral + ".api_url":                           wantOrigin,
+		zedPredCodestral + ".model":                             "relay/glm-4.6",
+		"edit_predictions.mode":                                 "eager",
+		"edit_predictions.copilot.enable_next_edit_suggestions": "true",
+		"agent.default_model.provider":                          "zed.dev",
+	} {
+		if got, _ := edit.GetJSON(a.Path, k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	if !strings.Contains(readFile(a.Path), "// Keep my prediction preferences.") {
+		t.Fatal("lost comments after predictions Apply")
+	}
+
+	// Drift detection + Reapply on codestral.api_url.
+	if err := edit.SetJSON(a.Path, edit.KV{Path: zedPredCodestral + ".api_url", Value: "https://wrong.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	d := a.Drift()
+	if d == nil || d.Kind != "unwired" || a.Check() == "" {
+		t.Fatalf("expected unwired drift, got %+v (check=%q)", d, a.Check())
+	}
+	if err := a.Reapply(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := edit.GetJSON(a.Path, zedPredCodestral+".api_url"); got != wantOrigin || a.Check() != "" {
+		t.Fatalf("Reapply left api_url=%q check=%q", got, a.Check())
+	}
+
+	// Disconnect restores previous copilot provider and removes codestral block.
+	if err := a.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if got := pField.Get(); got != "copilot" {
+		t.Fatalf("predictions after Disconnect = %q, want copilot", got)
+	}
+	if _, ok := edit.GetJSON(a.Path, zedPredCodestral); ok {
+		t.Fatal("codestral table left after Disconnect")
+	}
+	if mode, _ := edit.GetJSON(a.Path, "edit_predictions.mode"); mode != "eager" {
+		t.Fatalf("edit_predictions.mode lost: %q", mode)
+	}
+	if nes, _ := edit.GetJSON(a.Path, "edit_predictions.copilot.enable_next_edit_suggestions"); nes != "true" {
+		t.Fatalf("edit_predictions.copilot lost: %q", nes)
+	}
+
+	// Fresh settings without edit_predictions removes empty edit_predictions on reset.
+	freshHome := syncHome(t)
+	a2 := zedAt(filepath.Join(freshHome, ".config", "zed"))
+	writeFile(t, a2.Path, `{"theme":"One Dark"}`)
+	if err := a2.Apply("predictions", "magpie/relay/glm-4.6"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a2.Field("predictions").Set(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := edit.GetJSON(a2.Path, "edit_predictions"); ok {
+		t.Fatalf("empty edit_predictions left behind: %s", readFile(a2.Path))
+	}
+	if th, _ := edit.GetJSON(a2.Path, "theme"); th != "One Dark" {
+		t.Fatalf("theme lost on fresh reset: %q", th)
+	}
+}

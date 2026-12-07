@@ -54,6 +54,8 @@ var readOnlyRefused = []string{
 	"POST " + UnrestPath,
 	// models, a WebSocket's upgrade and count_tokens among them
 	"POST /v1/chat/completions", "POST /chat/completions",
+	"POST /v1/completions", "POST /completions",
+	"POST /v1/fim/completions", "POST /fim/completions",
 	"POST /v1/responses", "POST /responses", "GET /v1/responses", "GET /responses",
 	"POST /v1/responses/compact", "POST /responses/compact",
 	"POST /v1/messages", "POST /messages", "POST /v1/systemone",

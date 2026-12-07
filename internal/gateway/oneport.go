@@ -25,7 +25,7 @@ func (s *Server) Front() http.Handler {
 // agent or an SDK calls with the gateway as its base URL.
 var clientPrefixes = []string{
 	"/v1", "/v1beta",
-	"/models", "/chat/completions", "/responses", "/messages",
+	"/models", "/chat/completions", "/completions", "/fim/completions", "/responses", "/messages",
 	"/images", "/embeddings", "/rerank", "/decisions", "/audio", "/videos", "/realtime",
 	"/muse-code/models", CodexPath, AlphaSearchPath, "/mcp",
 	// CLIProxyAPI's management API, which a hub's limits reader asks at
